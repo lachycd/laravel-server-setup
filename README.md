@@ -177,6 +177,18 @@ user {{username}};
 (The nginx master process stays as root — required to bind ports 80/443 — but its worker
 processes will now run as `{{username}}`.)
 
+### Re-own nginx's working directories (IMPORTANT)
+
+`/var/lib/nginx/` (where nginx buffers large upstream/FastCGI responses to temp files) is
+created owned by `www-data` at install time. If the worker user changes to `{{username}}` but
+this directory stays `www-data`-owned, large responses fail to buffer with
+`open() ".../fastcgi/..." failed (13: Permission denied)` and the browser sees
+`ERR_INCOMPLETE_CHUNKED_ENCODING` — small pages work, heavy pages break. Re-own it:
+
+```bash
+chown -R {{username}}:{{username}} /var/lib/nginx
+```
+
 ### Restart both
 
 ```bash
@@ -430,10 +442,16 @@ ps aux | grep horizon
 
 # New log files should be owned by {{username}}
 ls -al /home/{{username}}/{{site_path}}/current/storage/logs/
+
+# nginx working dirs should be owned by {{username}} (not www-data)
+ls -ld /var/lib/nginx /var/lib/nginx/fastcgi
 ```
 
 Load a page / trigger an action that writes a log, then re-check the logs directory —
 the new file should be `{{username}}:{{username}}` and there should be no permission errors.
+Also load a **heavy page** (e.g. a dashboard or list view that returns a large response) to
+confirm nginx can buffer it — if you get `ERR_INCOMPLETE_CHUNKED_ENCODING`, `/var/lib/nginx`
+still needs `chown -R {{username}}:{{username}}`.
 
 ---
 
