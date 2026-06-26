@@ -1,6 +1,16 @@
 # Server Setup Guide
 
-Step-by-step provisioning guide for a new TC Portal Ubuntu server (e.g. AWS EC2). Replace `{{username}}`, `{{site_path}}`, and `{{release}}` with actual values throughout.
+Step-by-step provisioning guide for a new TC Portal Ubuntu server (e.g. AWS EC2).
+
+Replace `{{username}}`, `{{site_path}}`, and `{{release}}` with actual values throughout
+(e.g. `username = dev`, `site_path = portal.dev.trilogycare.com.au`).
+
+> **Single-user model:** This server runs **everything as the deploy user** (`{{username}}`) —
+> the web server (PHP-FPM + nginx), queue workers (Horizon), and cron all run as the same user
+> and own all files. We deliberately **do not use the `www-data` user** for the app. This avoids
+> the classic split-ownership problem where files created by one user (e.g. a cron job) can't be
+> written by another (e.g. the web server), which causes intermittent
+> "failed to open stream: Permission denied" errors on log files. One user = one owner = no collisions.
 
 ---
 
@@ -8,7 +18,6 @@ Step-by-step provisioning guide for a new TC Portal Ubuntu server (e.g. AWS EC2)
 
 ```bash
 sudo su - root
-
 apt update && apt upgrade
 ```
 
@@ -18,7 +27,7 @@ Add the Ondrej PPA to get PHP 8.3 packages on Ubuntu.
 
 ```bash
 add-apt-repository ppa:ondrej/php
-sudo apt update
+apt update
 ```
 
 ## 3. Nginx
@@ -68,7 +77,7 @@ systemctl enable memcached
 
 ## 9. Supervisor
 
-Used to manage long-running processes (Horizon, Nightwatch).
+Used to manage long-running processes (Horizon).
 
 ```bash
 apt install supervisor
@@ -99,13 +108,14 @@ dpkg-reconfigure -plow unattended-upgrades   # Choose <Yes>
 
 ## 12. Deploy User
 
-Create a dedicated non-root user for deployments.
+Create a dedicated non-root user that **everything** will run as.
 
 ```bash
 adduser --disabled-password --gecos "" {{username}}
-usermod -aG www-data {{username}}
 usermod -aG sudo {{username}}
 ```
+
+> Note: we do **NOT** add the user to the `www-data` group. Nothing in this setup uses `www-data`.
 
 ### SSH Keys
 
@@ -132,14 +142,61 @@ chmod 440 /etc/sudoers.d/{{username}}
 
 ---
 
-## 13. Site Directory
+## 13. Run Web Server as the Deploy User
+
+This is the key step that keeps everything single-user. Point **both** PHP-FPM and nginx
+at `{{username}}` instead of the default `www-data`.
+
+### PHP-FPM pool
+
+```bash
+nano /etc/php/8.3/fpm/pool.d/www.conf
+```
+
+Set these lines:
+
+```ini
+user = {{username}}
+group = {{username}}
+listen.owner = {{username}}
+listen.group = {{username}}
+```
+
+### Nginx
+
+```bash
+nano /etc/nginx/nginx.conf
+```
+
+Set the top line:
+
+```nginx
+user {{username}};
+```
+
+(The nginx master process stays as root — required to bind ports 80/443 — but its worker
+processes will now run as `{{username}}`.)
+
+### Restart both
+
+```bash
+systemctl restart php8.3-fpm
+systemctl restart nginx
+```
+
+Now web requests, CLI, cron, and queue workers all run as `{{username}}` and create files
+owned by `{{username}}`. No `www-data` anywhere.
+
+---
+
+## 14. Site Directory
 
 ```bash
 mkdir -p /home/{{username}}/{{site_path}}
 chown {{username}}:{{username}} /home/{{username}}/{{site_path}}
 ```
 
-## 14. Nginx Site Configuration
+## 15. Nginx Site Configuration
 
 ```bash
 nano /etc/nginx/sites-available/{{site_path}}
@@ -189,7 +246,7 @@ rm /etc/nginx/sites-enabled/default
 nginx -t && systemctl restart nginx
 ```
 
-## 15. SSL via Certbot
+## 16. SSL via Certbot
 
 ```bash
 apt install certbot python3-certbot-nginx
@@ -197,7 +254,7 @@ certbot --nginx -d {{site_path}}
 # Email: it@trilogycare.com.au | Y to ToS | N to data sharing
 ```
 
-## 16. Docker
+## 17. Docker
 
 Used for ancillary services (MySQL, Redis, Mailpit, etc.).
 
@@ -209,7 +266,7 @@ systemctl enable docker
 
 ---
 
-## 17. Supervisor Programs
+## 18. Supervisor Programs
 
 ### Log Directory
 
@@ -244,32 +301,6 @@ stopasgroup=true
 killasgroup=true
 ```
 
-### Nightwatch
-
-```bash
-nano /etc/supervisor/conf.d/nightwatch.conf
-```
-
-```ini
-[program:nightwatch]
-directory=/home/{{username}}/{{site_path}}/current/
-command=php8.3 artisan nightwatch:agent --no-interaction
-process_name=%(program_name)s_%(process_num)02d
-autostart=true
-autorestart=true
-user={{username}}
-numprocs=1
-startsecs=1
-redirect_stderr=true
-stdout_logfile=/home/{{username}}/logs/nightwatch.log
-stdout_logfile_maxbytes=5MB
-stdout_logfile_backups=3
-stopwaitsecs=10
-stopsignal=SIGTERM
-stopasgroup=true
-killasgroup=true
-```
-
 ### Load the Programs
 
 ```bash
@@ -281,7 +312,7 @@ supervisorctl status
 
 ---
 
-## 18. Cron Jobs
+## 19. Cron Jobs
 
 ### Root Crontab
 
@@ -310,7 +341,7 @@ crontab -u {{username}} -e
 
 ---
 
-## 19. Composer Auth (Private Packages)
+## 20. Composer Auth (Private Packages)
 
 Required for Nova, Inertia UI, and Scramble.
 
@@ -339,11 +370,10 @@ nano /home/{{username}}/.config/composer/auth.json
 ```
 
 ```bash
-chown -R {{username}}:{{username}} /home/{{username}}/.config/composer
 chown -R {{username}}:{{username}} /home/{{username}}/.config
 ```
 
-## 20. Environment File
+## 21. Environment File
 
 ```bash
 nano /home/{{username}}/{{site_path}}/.env
@@ -354,7 +384,7 @@ chown {{username}}:{{username}} /home/{{username}}/{{site_path}}/.env
 
 ---
 
-## 21. First Deploy (via Envoyer)
+## 22. First Deploy (via Envoyer)
 
 > The server is now ready. Connect it to Envoyer and trigger a deploy.
 > The deploy **will fail** — that's expected. The goal is to get the project files onto the server.
@@ -371,14 +401,13 @@ php artisan key:generate
 
 ### Fix Permissions
 
+Everything is owned by the deploy user — no `www-data` involved.
+
 ```bash
 chmod 755 /home/{{username}}
-chown -R {{username}}:www-data /home/{{username}}/{{site_path}}
-chown -R www-data:www-data /home/{{username}}/{{site_path}}/releases/{{release}}/storage \
-  /home/{{username}}/{{site_path}}/releases/{{release}}/bootstrap/cache
+chown -R {{username}}:{{username}} /home/{{username}}/{{site_path}}
 chmod -R 775 /home/{{username}}/{{site_path}}/releases/{{release}}/storage
 chmod -R 775 /home/{{username}}/{{site_path}}/releases/{{release}}/bootstrap/cache
-usermod -aG www-data dev
 ```
 
 ### Restart Workers
@@ -389,7 +418,26 @@ supervisorctl restart all
 
 ---
 
-## Appendix: Mailpit Web UI (Optional)
+## Appendix A: Verify the single-user setup
+
+After deploying, confirm nothing is running as `www-data`:
+
+```bash
+# FPM + nginx workers should all show {{username}} (nginx master stays root — normal)
+ps aux | grep php-fpm
+ps aux | grep nginx
+ps aux | grep horizon
+
+# New log files should be owned by {{username}}
+ls -al /home/{{username}}/{{site_path}}/current/storage/logs/
+```
+
+Load a page / trigger an action that writes a log, then re-check the logs directory —
+the new file should be `{{username}}:{{username}}` and there should be no permission errors.
+
+---
+
+## Appendix B: Mailpit Web UI (Optional)
 
 To expose Mailpit's web interface on a subdomain (e.g. `mail.dev.trilogycare.com.au`):
 
@@ -410,7 +458,7 @@ nano /etc/nginx/sites-available/mailpit
 ```nginx
 server {
     listen 80;
-    server_name {{site_path}};
+    server_name mail.{{site_path}};
 
     location / {
         proxy_pass http://localhost:8025;
@@ -424,12 +472,12 @@ server {
 ```
 
 ```bash
-sudo ln -s /etc/nginx/sites-available/mailpit /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
+ln -s /etc/nginx/sites-available/mailpit /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
 ```
 
 ### SSL
 
 ```bash
-sudo certbot --nginx -d {{site_path}}
+certbot --nginx -d mail.{{site_path}}
 ```
