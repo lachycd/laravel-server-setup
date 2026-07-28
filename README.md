@@ -1,9 +1,9 @@
 # Server Setup Guide
 
-Step-by-step provisioning guide for a new TC Portal Ubuntu server (e.g. AWS EC2).
+Step-by-step provisioning guide for a new Laravel Ubuntu server (e.g. AWS EC2).
 
 Replace `{{username}}`, `{{site_path}}`, and `{{release}}` with actual values throughout
-(e.g. `username = dev`, `site_path = portal.dev.trilogycare.com.au`).
+(e.g. `username = dev`, `site_path = example.com.au`).
 
 > **Single-user model:** This server runs **everything as the deploy user** (`{{username}}`) —
 > the web server (PHP-FPM + nginx), queue workers (Horizon), and cron all run as the same user
@@ -12,7 +12,15 @@ Replace `{{username}}`, `{{site_path}}`, and `{{release}}` with actual values th
 > written by another (e.g. the web server), which causes intermittent
 > "failed to open stream: Permission denied" errors on log files. One user = one owner = no collisions.
 
+> **Two phases:** The guide is split into **Part 1 (as root)** — system packages and service
+> configuration — and **Part 2 (as `{{username}}`)** — everything that lives in the deploy user's
+> home directory. In Part 2 we `su -` to the deploy user and create files **directly as that user**,
+> so they're born with the right ownership. That's why there are almost no `chown` commands: the
+> only two that remain (`.ssh` and `/var/lib/nginx`) are for files that *must* be created by root.
+
 ---
+
+# Part 1 — System Provisioning (as root)
 
 ## 1. System Preparation
 
@@ -62,6 +70,8 @@ curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt install nodejs
 ```
 
+(pnpm is installed later, per-user, in Part 2 — see §19.)
+
 ## 7. MySQL Client
 
 ```bash
@@ -91,7 +101,6 @@ apt install ufw
 ufw allow 22                  # SSH
 ufw allow 80                  # HTTP
 ufw allow 443                 # HTTPS
-ufw allow 8025                # Optional — Mailpit web UI
 ufw --force enable
 ```
 
@@ -119,7 +128,9 @@ usermod -aG sudo {{username}}
 
 ### SSH Keys
 
-Copy root's authorized keys so the deploy user can SSH in.
+Copy root's authorized keys so the deploy user can SSH in. This is one of the only two steps
+that needs a `chown`: the source file belongs to **root**, so it must be created by root and then
+handed to the deploy user.
 
 ```bash
 mkdir -p /home/{{username}}/.ssh
@@ -179,9 +190,10 @@ processes will now run as `{{username}}`.)
 
 ### Re-own nginx's working directories (IMPORTANT)
 
-`/var/lib/nginx/` (where nginx buffers large upstream/FastCGI responses to temp files) is
-created owned by `www-data` at install time. If the worker user changes to `{{username}}` but
-this directory stays `www-data`-owned, large responses fail to buffer with
+This is the **second** of the two legitimate `chown`s. `/var/lib/nginx/` (where nginx buffers
+large upstream/FastCGI responses to temp files) is created owned by `www-data` at install time by
+the nginx package — we can't create it as the deploy user. If the worker user changes to
+`{{username}}` but this directory stays `www-data`-owned, large responses fail to buffer with
 `open() ".../fastcgi/..." failed (13: Permission denied)` and the browser sees
 `ERR_INCOMPLETE_CHUNKED_ENCODING` — small pages work, heavy pages break. Re-own it:
 
@@ -201,14 +213,7 @@ owned by `{{username}}`. No `www-data` anywhere.
 
 ---
 
-## 14. Site Directory
-
-```bash
-mkdir -p /home/{{username}}/{{site_path}}
-chown {{username}}:{{username}} /home/{{username}}/{{site_path}}
-```
-
-## 15. Nginx Site Configuration
+## 14. Nginx Site Configuration
 
 ```bash
 nano /etc/nginx/sites-available/{{site_path}}
@@ -258,15 +263,15 @@ rm /etc/nginx/sites-enabled/default
 nginx -t && systemctl restart nginx
 ```
 
-## 16. SSL via Certbot
+## 15. SSL via Certbot
 
 ```bash
 apt install certbot python3-certbot-nginx
 certbot --nginx -d {{site_path}}
-# Email: it@trilogycare.com.au | Y to ToS | N to data sharing
+# Email: you@your-email.com | Y to ToS | N to data sharing
 ```
 
-## 17. Docker
+## 16. Docker
 
 Used for ancillary services (MySQL, Redis, Mailpit, etc.).
 
@@ -278,14 +283,7 @@ systemctl enable docker
 
 ---
 
-## 18. Supervisor Programs
-
-### Log Directory
-
-```bash
-mkdir -p /home/{{username}}/logs
-chown {{username}}:{{username}} /home/{{username}}/logs
-```
+## 17. Supervisor Programs
 
 ### Horizon
 
@@ -313,20 +311,10 @@ stopasgroup=true
 killasgroup=true
 ```
 
-### Load the Programs
+> The `stdout_logfile` directory (`/home/{{username}}/logs`) is created as the deploy user in
+> Part 2 (§20). Load the programs there, after the log directory exists.
 
-```bash
-supervisorctl reread
-supervisorctl update
-supervisorctl status
-# Will show BACKOFF (failed) — expected because the project code isn't deployed yet
-```
-
----
-
-## 19. Cron Jobs
-
-### Root Crontab
+## 18. Root Crontab
 
 ```bash
 crontab -e   # Choose nano (option 1) if prompted
@@ -340,20 +328,61 @@ crontab -e   # Choose nano (option 1) if prompted
 0 3 * * 0 apt-get autoremove -y && apt-get autoclean -y >> /dev/null 2>&1
 ```
 
-### Deploy User Crontab
-
-```bash
-crontab -u {{username}} -e
-```
-
-```cron
-# Laravel Scheduler — every minute
-* * * * * php8.3 /home/{{username}}/{{site_path}}/current/artisan schedule:run >> /dev/null 2>&1
-```
+The deploy user's own crontab (the Laravel scheduler) is set up in Part 2 (§24).
 
 ---
 
-## 20. Composer Auth (Private Packages)
+# Part 2 — App Home Setup (as `{{username}}`)
+
+Everything below lives in the deploy user's home directory. Switch to the deploy user now — you're
+still root from Part 1, so no password is needed:
+
+```bash
+su - {{username}}
+```
+
+From here on, files are **created directly by `{{username}}`** and are therefore owned by
+`{{username}}` automatically. **No `chown` is required in this part.** Stay in this shell for all of
+Part 2.
+
+## 19. pnpm (per-user)
+
+Install pnpm with the standalone installer. It drops into the deploy user's home
+(`~/.local/share/pnpm`) and wires up `PNPM_HOME`/`PATH` in the shell rc file.
+
+```bash
+curl -fsSL https://get.pnpm.io/install.sh | sh -
+source ~/.bashrc
+pnpm --version
+```
+
+> **Envoyer / non-interactive shells:** the installer adds `PNPM_HOME` to `~/.bashrc`, which is only
+> sourced by interactive shells. If Envoyer's deploy hooks can't find `pnpm`, either call it by full
+> path (`$HOME/.local/share/pnpm/pnpm`) in the hook, or add the same `export PNPM_HOME=...` /
+> `export PATH="$PNPM_HOME:$PATH"` lines to `~/.profile` so login shells pick it up too.
+
+## 20. Log Directory
+
+```bash
+mkdir -p /home/{{username}}/logs
+```
+
+Now that the directory exists, load the Horizon program defined in §17:
+
+```bash
+supervisorctl reread
+supervisorctl update
+supervisorctl status
+# Will show BACKOFF (failed) — expected because the project code isn't deployed yet
+```
+
+## 21. Site Directory
+
+```bash
+mkdir -p /home/{{username}}/{{site_path}}
+```
+
+## 22. Composer Auth (Private Packages)
 
 Required for Nova, Inertia UI, and Scramble.
 
@@ -381,28 +410,40 @@ nano /home/{{username}}/.config/composer/auth.json
 }
 ```
 
-```bash
-chown -R {{username}}:{{username}} /home/{{username}}/.config
-```
-
-## 21. Environment File
+## 23. Environment File
 
 ```bash
 nano /home/{{username}}/{{site_path}}/.env
 # Enter the application's environment variables here
+```
 
-chown {{username}}:{{username}} /home/{{username}}/{{site_path}}/.env
+## 24. Deploy User Crontab
+
+You're already the deploy user, so `crontab -e` edits *this* user's crontab:
+
+```bash
+crontab -e   # Choose nano (option 1) if prompted
+```
+
+```cron
+# Laravel Scheduler — every minute
+* * * * * php8.3 /home/{{username}}/{{site_path}}/current/artisan schedule:run >> /dev/null 2>&1
 ```
 
 ---
 
-## 22. First Deploy (via Envoyer)
+# Part 3 — First Deploy
 
-> The server is now ready. Connect it to Envoyer and trigger a deploy.
-> The deploy **will fail** — that's expected. The goal is to get the project files onto the server.
+## 25. First Deploy (via Envoyer)
+
+> The server is now ready. Connect it to Envoyer (using the `{{username}}` SSH credentials) and
+> trigger a deploy. The deploy **will fail** — that's expected. The goal is to get the project files
+> onto the server.
 >
 > Envoyer creates a `releases/` directory under `{{site_path}}` containing a timestamped folder
 > (e.g. `20260101000000`) with the project code. Use that timestamp as `{{release}}` below.
+
+Run the post-deploy steps as the deploy user (`su - {{username}}` if you've reconnected as root):
 
 ### Post-Deploy Steps
 
@@ -413,11 +454,11 @@ php artisan key:generate
 
 ### Fix Permissions
 
-Everything is owned by the deploy user — no `www-data` involved.
+Because Envoyer deploys over SSH **as `{{username}}`**, every release file is already owned by the
+deploy user — **no `chown` needed**. Only the writable-directory permission bits need setting:
 
 ```bash
 chmod 755 /home/{{username}}
-chown -R {{username}}:{{username}} /home/{{username}}/{{site_path}}
 chmod -R 775 /home/{{username}}/{{site_path}}/releases/{{release}}/storage
 chmod -R 775 /home/{{username}}/{{site_path}}/releases/{{release}}/bootstrap/cache
 ```
