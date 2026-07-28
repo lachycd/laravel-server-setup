@@ -68,9 +68,10 @@ mv composer.phar /usr/local/bin/composer
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt install nodejs
+apt install -y libatomic1   # required by the pnpm standalone binary
 ```
 
-(pnpm is installed later, per-user, in Part 2 — see §19.)
+(pnpm itself is installed later, per-user, in Part 2 — see §19.)
 
 ## 7. MySQL Client
 
