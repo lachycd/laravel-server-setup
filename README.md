@@ -31,7 +31,7 @@ apt update && apt upgrade
 
 ## 2. PHP Repository
 
-Add the Ondrej PPA to get PHP 8.3 packages on Ubuntu.
+Add the Ondrej PPA to get PHP 8.4 packages on Ubuntu.
 
 ```bash
 add-apt-repository ppa:ondrej/php
@@ -45,15 +45,15 @@ apt install nginx
 systemctl enable nginx
 ```
 
-## 4. PHP 8.3 + Extensions
+## 4. PHP 8.4 + Extensions
 
 ```bash
-apt install php8.3-fpm php8.3-cli php8.3-common php8.3-mysql \
-  php8.3-pgsql php8.3-sqlite3 php8.3-redis php8.3-memcached \
-  php8.3-mbstring php8.3-xml php8.3-curl php8.3-zip php8.3-gd \
-  php8.3-bcmath php8.3-intl php8.3-readline php8.3-tokenizer \
-  php8.3-soap php8.3-imap php8.3-imagick
-systemctl enable php8.3-fpm
+apt install php8.4-fpm php8.4-cli php8.4-common php8.4-mysql \
+  php8.4-pgsql php8.4-sqlite3 php8.4-redis php8.4-memcached \
+  php8.4-mbstring php8.4-xml php8.4-curl php8.4-zip php8.4-gd \
+  php8.4-bcmath php8.4-intl php8.4-readline php8.4-tokenizer \
+  php8.4-soap php8.4-imap php8.4-imagick
+systemctl enable php8.4-fpm
 ```
 
 ## 5. Composer
@@ -146,7 +146,7 @@ chmod 600 /home/{{username}}/.ssh/authorized_keys
 Grant the deploy user passwordless sudo for the services it needs to restart.
 
 ```bash
-echo "{{username}} ALL=(ALL) NOPASSWD: /usr/sbin/service php8.3-fpm *" >> /etc/sudoers.d/{{username}}
+echo "{{username}} ALL=(ALL) NOPASSWD: /usr/sbin/service php8.4-fpm *" >> /etc/sudoers.d/{{username}}
 echo "{{username}} ALL=(ALL) NOPASSWD: /usr/sbin/service nginx *" >> /etc/sudoers.d/{{username}}
 echo "{{username}} ALL=(ALL) NOPASSWD: /usr/bin/supervisorctl *" >> /etc/sudoers.d/{{username}}
 chmod 440 /etc/sudoers.d/{{username}}
@@ -162,7 +162,7 @@ at `{{username}}` instead of the default `www-data`.
 ### PHP-FPM pool
 
 ```bash
-nano /etc/php/8.3/fpm/pool.d/www.conf
+nano /etc/php/8.4/fpm/pool.d/www.conf
 ```
 
 Set these lines:
@@ -205,7 +205,7 @@ chown -R {{username}}:{{username}} /var/lib/nginx
 ### Restart both
 
 ```bash
-systemctl restart php8.3-fpm
+systemctl restart php8.4-fpm
 systemctl restart nginx
 ```
 
@@ -244,7 +244,7 @@ server {
     error_page 404 /index.php;
 
     location ~ \.php$ {
-        fastcgi_pass unix:/var/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/var/run/php/php8.4-fpm.sock;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         include fastcgi_params;
     }
@@ -295,7 +295,7 @@ nano /etc/supervisor/conf.d/horizon.conf
 ```ini
 [program:horizon]
 directory=/home/{{username}}/{{site_path}}/current/
-command=php8.3 artisan horizon
+command=php8.4 artisan horizon
 process_name=%(program_name)s_%(process_num)02d
 autostart=true
 autorestart=true
@@ -428,7 +428,7 @@ crontab -e   # Choose nano (option 1) if prompted
 
 ```cron
 # Laravel Scheduler — every minute
-* * * * * php8.3 /home/{{username}}/{{site_path}}/current/artisan schedule:run >> /dev/null 2>&1
+* * * * * php8.4 /home/{{username}}/{{site_path}}/current/artisan schedule:run >> /dev/null 2>&1
 ```
 
 ---
