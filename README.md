@@ -968,6 +968,9 @@ nginx -t && systemctl reload nginx
 
 ### SSL
 
+> **Behind a Cloudflare Tunnel? Skip this.** Certbot fails there: its challenge can't get past
+> Cloudflare Access, and the tunnel uses §13's self-signed certificate instead.
+
 ```bash
 certbot --nginx -d $MAIL_HOST
 ```
