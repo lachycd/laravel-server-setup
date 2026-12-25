@@ -50,7 +50,7 @@ PPA (same as DUC-3111 did on the existing servers).
 ```bash
 add-apt-repository ppa:ondrej/php
 apt install debsuryorg-repository-php
-rm /etc/apt/sources.list.d/ondrej-ubuntu-php-*.sources
+add-apt-repository --remove ppa:ondrej/php
 apt update
 ```
 
