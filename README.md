@@ -52,7 +52,10 @@ add-apt-repository ppa:ondrej/php
 apt install debsuryorg-repository-php
 add-apt-repository --remove ppa:ondrej/php
 apt update
+apt upgrade
 ```
+
+The upgrade picks up libraries Sury ships newer than Ubuntu's, such as `libpcre2-8-0`.
 
 ## 3. Nginx
 
