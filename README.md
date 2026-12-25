@@ -49,9 +49,21 @@ PPA (same as DUC-3111 did on the existing servers).
 
 ```bash
 add-apt-repository ppa:ondrej/php
+```
+
+```bash
 apt install debsuryorg-repository-php
+```
+
+```bash
 add-apt-repository --remove ppa:ondrej/php
+```
+
+```bash
 apt update
+```
+
+```bash
 apt upgrade
 ```
 
@@ -61,6 +73,9 @@ The upgrade picks up libraries Sury ships newer than Ubuntu's, such as `libpcre2
 
 ```bash
 apt install nginx
+```
+
+```bash
 systemctl enable nginx
 ```
 
@@ -72,7 +87,13 @@ apt install php8.4-fpm php8.4-cli php8.4-common php8.4-mysql \
   php8.4-mbstring php8.4-xml php8.4-curl php8.4-zip php8.4-gd \
   php8.4-bcmath php8.4-intl php8.4-readline php8.4-tokenizer \
   php8.4-soap php8.4-imap php8.4-imagick
+```
+
+```bash
 systemctl enable php8.4-fpm
+```
+
+```bash
 apt-cache policy php8.4-fpm
 ```
 
@@ -82,6 +103,9 @@ The installed version should come from `https://packages.sury.org/php`, not the 
 
 ```bash
 curl -sS https://getcomposer.org/installer | php
+```
+
+```bash
 mv composer.phar /usr/local/bin/composer
 ```
 
@@ -89,6 +113,9 @@ mv composer.phar /usr/local/bin/composer
 
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
+```
+
+```bash
 apt install nodejs
 ```
 
@@ -104,6 +131,9 @@ Used to manage long-running processes (Horizon).
 
 ```bash
 apt install supervisor
+```
+
+```bash
 systemctl enable supervisor
 ```
 
@@ -111,6 +141,9 @@ systemctl enable supervisor
 
 ```bash
 apt install ufw
+```
+
+```bash
 ufw allow 22    # SSH
 ```
 
@@ -118,6 +151,9 @@ Skip these two if behind a Cloudflare Tunnel:
 
 ```bash
 ufw allow 80    # HTTP
+```
+
+```bash
 ufw allow 443   # HTTPS
 ```
 
@@ -137,6 +173,9 @@ Keeps the server patched automatically.
 
 ```bash
 apt install unattended-upgrades
+```
+
+```bash
 dpkg-reconfigure -plow unattended-upgrades   # Choose <Yes>
 ```
 
@@ -148,6 +187,9 @@ Create a dedicated non-root user that **everything** will run as.
 
 ```bash
 adduser --disabled-password --gecos "" $USERNAME
+```
+
+```bash
 usermod -aG sudo $USERNAME
 ```
 
@@ -162,9 +204,21 @@ root creates the copy, so it must be handed to the deploy user.
 
 ```bash
 mkdir -p /home/$USERNAME/.ssh
+```
+
+```bash
 cp /home/ubuntu/.ssh/authorized_keys /home/$USERNAME/.ssh/authorized_keys
+```
+
+```bash
 chown -R $USERNAME:$USERNAME /home/$USERNAME/.ssh
+```
+
+```bash
 chmod 700 /home/$USERNAME/.ssh
+```
+
+```bash
 chmod 600 /home/$USERNAME/.ssh/authorized_keys
 ```
 
@@ -174,9 +228,21 @@ Grant the deploy user passwordless sudo for the services it needs to restart.
 
 ```bash
 echo "$USERNAME ALL=(ALL) NOPASSWD: /usr/sbin/service php8.4-fpm *" >> /etc/sudoers.d/$USERNAME
+```
+
+```bash
 echo "$USERNAME ALL=(ALL) NOPASSWD: /usr/sbin/service nginx *" >> /etc/sudoers.d/$USERNAME
+```
+
+```bash
 echo "$USERNAME ALL=(ALL) NOPASSWD: /usr/bin/supervisorctl *" >> /etc/sudoers.d/$USERNAME
+```
+
+```bash
 chmod 440 /etc/sudoers.d/$USERNAME
+```
+
+```bash
 visudo -cf /etc/sudoers.d/$USERNAME
 ```
 
@@ -254,6 +320,9 @@ chown -R $USERNAME:$USERNAME /var/lib/nginx
 
 ```bash
 systemctl restart php8.4-fpm
+```
+
+```bash
 systemctl restart nginx
 ```
 
@@ -319,6 +388,9 @@ openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
   -subj "/CN=$SITE_PATH" \
   -keyout /etc/ssl/private/$SITE_PATH.key \
   -out /etc/ssl/certs/$SITE_PATH.crt
+```
+
+```bash
 sed -i "s|^    listen 80;|    listen 127.0.0.1:443 ssl default_server;\n    ssl_certificate     /etc/ssl/certs/$SITE_PATH.crt;\n    ssl_certificate_key /etc/ssl/private/$SITE_PATH.key;|" /etc/nginx/sites-available/$SITE_PATH
 ```
 
@@ -340,6 +412,9 @@ memory_limit = 512M
 post_max_size = 64M
 upload_max_filesize = 64M
 EOF
+```
+
+```bash
 systemctl restart php8.4-fpm
 ```
 
@@ -347,7 +422,13 @@ systemctl restart php8.4-fpm
 
 ```bash
 ln -s /etc/nginx/sites-available/$SITE_PATH /etc/nginx/sites-enabled/
+```
+
+```bash
 rm /etc/nginx/sites-enabled/default
+```
+
+```bash
 nginx -t && systemctl restart nginx
 ```
 
@@ -359,8 +440,10 @@ nginx -t && systemctl restart nginx
 
 ```bash
 apt install certbot python3-certbot-nginx
-certbot --nginx -d $SITE_PATH
-# Email: you@your-email.com | Y to ToS | N to data sharing
+```
+
+```bash
+certbot --nginx -d $SITE_PATH   # Email: you@your-email.com | Y to ToS | N to data sharing
 ```
 
 ### If behind a Cloudflare Tunnel
@@ -370,8 +453,17 @@ certificate the tunnel uses. Install `cloudflared` instead, from Cloudflare's ap
 
 ```bash
 mkdir -p --mode=0755 /usr/share/keyrings
+```
+
+```bash
 curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+```
+
+```bash
 echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | tee /etc/apt/sources.list.d/cloudflared.list
+```
+
+```bash
 apt update && apt install cloudflared
 ```
 
@@ -386,7 +478,13 @@ doesn't show in `ps`:
 
 ```bash
 mkdir -p /etc/cloudflared
+```
+
+```bash
 nano /etc/cloudflared/token
+```
+
+```bash
 chmod 600 /etc/cloudflared/token
 ```
 
@@ -414,6 +512,9 @@ app here until §23. It's started in §24.
 
 ```bash
 systemctl daemon-reload
+```
+
+```bash
 systemctl enable cloudflared
 ```
 
@@ -423,6 +524,9 @@ Used for ancillary services (MySQL, Redis, Mailpit, Typesense).
 
 ```bash
 apt install docker.io docker-compose-v2
+```
+
+```bash
 systemctl enable docker
 ```
 
@@ -432,6 +536,9 @@ Cap container logs before starting any containers. By default they grow until th
 cat > /etc/docker/daemon.json <<'EOF'
 { "log-driver": "local" }
 EOF
+```
+
+```bash
 systemctl restart docker
 ```
 
@@ -484,6 +591,9 @@ it's missing, Docker creates a directory in its place and Mailpit won't start.
 
 ```bash
 mkdir -p /home/$USERNAME/mailpit-auth
+```
+
+```bash
 echo 'admin:dev' > /home/$USERNAME/mailpit-auth/ui-auth
 ```
 
@@ -502,6 +612,9 @@ docker run -d --name mailpit --restart unless-stopped \
 
 ```bash
 docker ps
+```
+
+```bash
 ss -tlnp | grep docker-proxy
 ```
 
@@ -582,9 +695,14 @@ root; §11's sudoers entry allows it without a password:
 
 ```bash
 sudo supervisorctl reread
+```
+
+```bash
 sudo supervisorctl update
-sudo supervisorctl status
-# Will show BACKOFF or FATAL — expected because the project code isn't deployed yet
+```
+
+```bash
+sudo supervisorctl status   # BACKOFF or FATAL is expected: the project code isn't deployed yet
 ```
 
 ## 19. Site Directory
@@ -599,6 +717,9 @@ Required for Nova, Inertia UI, and Scramble.
 
 ```bash
 mkdir -p /home/$USERNAME/.config/composer
+```
+
+```bash
 nano /home/$USERNAME/.config/composer/auth.json
 ```
 
@@ -642,6 +763,9 @@ Then swap in the real values:
 
 ```bash
 crontab -l | sed "s/\$USERNAME/$USERNAME/g; s/\$SITE_PATH/$SITE_PATH/g" | crontab -
+```
+
+```bash
 crontab -l
 ```
 
@@ -678,8 +802,7 @@ root, and anything artisan writes would then be owned by root.
 Pick up the newest release:
 
 ```bash
-export RELEASE=$(ls -1 /home/$USERNAME/$SITE_PATH/releases | tail -n 1)
-echo $RELEASE
+export RELEASE=$(ls -1 /home/$USERNAME/$SITE_PATH/releases | tail -n 1) && echo $RELEASE
 ```
 
 ### Fix Permissions
@@ -689,7 +812,13 @@ deploy user — **no `chown` needed**. Only the writable-directory permission bi
 
 ```bash
 chmod 755 /home/$USERNAME
+```
+
+```bash
 chmod -R 775 /home/$USERNAME/$SITE_PATH/releases/$RELEASE/storage
+```
+
+```bash
 chmod -R 775 /home/$USERNAME/$SITE_PATH/releases/$RELEASE/bootstrap/cache
 ```
 
@@ -708,8 +837,17 @@ Laravel Boost switch themselves on when `APP_DEBUG=true`.
 
 ```bash
 cd /home/$USERNAME/$SITE_PATH/current
+```
+
+```bash
 composer install --no-interaction
+```
+
+```bash
 php artisan migrate --seed --force
+```
+
+```bash
 php artisan scout:reindex
 ```
 
@@ -729,6 +867,9 @@ Then on this box:
 
 ```bash
 systemctl start cloudflared
+```
+
+```bash
 systemctl status cloudflared
 ```
 
@@ -739,16 +880,30 @@ systemctl status cloudflared
 After deploying, confirm nothing is running as `www-data`. Run as root, with the
 [variables](#variables) set:
 
+FPM, nginx and Horizon workers should all show `$USERNAME` (the nginx master stays root, which is
+normal):
+
 ```bash
-# FPM + nginx workers should all show $USERNAME (nginx master stays root — normal)
 ps aux | grep php-fpm
+```
+
+```bash
 ps aux | grep nginx
+```
+
+```bash
 ps aux | grep horizon
+```
 
-# New log files should be owned by $USERNAME
+New log files should be owned by `$USERNAME`:
+
+```bash
 ls -al /home/$USERNAME/$SITE_PATH/current/storage/logs/
+```
 
-# nginx working dirs should be owned by $USERNAME (not www-data)
+nginx's working directories should be owned by `$USERNAME`, not `www-data`:
+
+```bash
 ls -ld /var/lib/nginx /var/lib/nginx/fastcgi
 ```
 
@@ -805,6 +960,9 @@ sed -i "s|^    listen 80;|    listen 127.0.0.1:443 ssl;\n    ssl_certificate    
 
 ```bash
 ln -s /etc/nginx/sites-available/mailpit /etc/nginx/sites-enabled/
+```
+
+```bash
 nginx -t && systemctl reload nginx
 ```
 
@@ -831,7 +989,13 @@ home (`~/.local/share/pnpm`) and wires up `PNPM_HOME`/`PATH` in the shell rc fil
 
 ```bash
 curl -fsSL https://get.pnpm.io/install.sh | sh -
+```
+
+```bash
 source ~/.bashrc
+```
+
+```bash
 pnpm --version
 ```
 
