@@ -2,21 +2,28 @@
 
 Step-by-step provisioning guide for a new Laravel Ubuntu server (e.g. AWS EC2).
 
-Replace `{{username}}`, `{{site_path}}`, and `{{release}}` with actual values throughout
-(e.g. `username = dev`, `site_path = example.com.au`).
+- **Single-user model:** PHP-FPM, nginx, Horizon and cron all run as `$USERNAME`, never
+  `www-data`. Otherwise a log file that cron creates can't be written by the web server, and you
+  get "Permission denied" errors.
+- **Two phases:** Part 1 runs as root and installs things. Part 2 runs as `$USERNAME`, so the
+  files it creates belong to that user from the start. That's why the guide needs almost no `chown`.
 
-> **Single-user model:** This server runs **everything as the deploy user** (`{{username}}`) —
-> the web server (PHP-FPM + nginx), queue workers (Horizon), and cron all run as the same user
-> and own all files. We deliberately **do not use the `www-data` user** for the app. This avoids
-> the classic split-ownership problem where files created by one user (e.g. a cron job) can't be
-> written by another (e.g. the web server), which causes intermittent
-> "failed to open stream: Permission denied" errors on log files. One user = one owner = no collisions.
+## Variables
 
-> **Two phases:** The guide is split into **Part 1 (as root)** — system packages and service
-> configuration — and **Part 2 (as `{{username}}`)** — everything that lives in the deploy user's
-> home directory. In Part 2 we `su -` to the deploy user and create files **directly as that user**,
-> so they're born with the right ownership. That's why there are almost no `chown` commands: the
-> only two that remain (`.ssh` and `/var/lib/nginx`) are for files that *must* be created by root.
+Set these after every `su -` (§1 and Part 2): it clears them. `export` is required because config
+files are written with `envsubst`.
+
+```bash
+export USERNAME=...
+export SITE_PATH=example.com.au
+export MAIL_HOST=mail.example.com.au
+```
+
+| Variable | What it is | portal-dev | portal-staging |
+|---|---|---|---|
+| `USERNAME` | The deploy user | `dev` | `dev` |
+| `SITE_PATH` | The site's hostname, also its folder name | `portal-dev.trilogycare.com.au` | `portal-staging.trilogycare.com.au` |
+| `MAIL_HOST` | Mailpit UI hostname (Appendix B only) | `mail-dev.trilogycare.com.au` | `mail-staging.trilogycare.com.au` |
 
 ---
 
@@ -26,15 +33,24 @@ Replace `{{username}}`, `{{site_path}}`, and `{{release}}` with actual values th
 
 ```bash
 sudo su - root
+```
+
+Set the [variables](#variables) now, then:
+
+```bash
 apt update && apt upgrade
 ```
 
 ## 2. PHP Repository
 
-Add the Ondrej PPA to get PHP 8.4 packages on Ubuntu.
+PHP 8.4 comes from `packages.sury.org/php`. The old Ondřej PPA is deprecated, but it still hosts
+`debsuryorg-repository-php`, which sets up the new repo. Add the PPA, install that, then remove the
+PPA (same as DUC-3111 did on the existing servers).
 
 ```bash
 add-apt-repository ppa:ondrej/php
+apt install debsuryorg-repository-php
+rm /etc/apt/sources.list.d/ondrej-ubuntu-php-*.sources
 apt update
 ```
 
@@ -49,12 +65,15 @@ systemctl enable nginx
 
 ```bash
 apt install php8.4-fpm php8.4-cli php8.4-common php8.4-mysql \
-  php8.4-pgsql php8.4-sqlite3 php8.4-redis php8.4-memcached \
+  php8.4-pgsql php8.4-sqlite3 php8.4-redis \
   php8.4-mbstring php8.4-xml php8.4-curl php8.4-zip php8.4-gd \
   php8.4-bcmath php8.4-intl php8.4-readline php8.4-tokenizer \
   php8.4-soap php8.4-imap php8.4-imagick
 systemctl enable php8.4-fpm
+apt-cache policy php8.4-fpm
 ```
+
+The installed version should come from `https://packages.sury.org/php`, not the PPA.
 
 ## 5. Composer
 
@@ -63,15 +82,12 @@ curl -sS https://getcomposer.org/installer | php
 mv composer.phar /usr/local/bin/composer
 ```
 
-## 6. Node.js 22
+## 6. Node.js 24
 
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
 apt install nodejs
-apt install -y libatomic1   # required by the pnpm standalone binary
 ```
-
-(pnpm itself is installed later, per-user, in Part 2 — see §19.)
 
 ## 7. MySQL Client
 
@@ -79,14 +95,7 @@ apt install -y libatomic1   # required by the pnpm standalone binary
 apt install mysql-client
 ```
 
-## 8. Memcached
-
-```bash
-apt install memcached
-systemctl enable memcached
-```
-
-## 9. Supervisor
+## 8. Supervisor
 
 Used to manage long-running processes (Horizon).
 
@@ -95,17 +104,31 @@ apt install supervisor
 systemctl enable supervisor
 ```
 
-## 10. Firewall (UFW)
+## 9. Firewall (UFW)
 
 ```bash
 apt install ufw
-ufw allow 22                  # SSH
-ufw allow 80                  # HTTP
-ufw allow 443                 # HTTPS
+ufw allow 22    # SSH
+```
+
+Skip these two if behind a Cloudflare Tunnel:
+
+```bash
+ufw allow 80    # HTTP
+ufw allow 443   # HTTPS
+```
+
+```bash
 ufw --force enable
 ```
 
-## 11. Unattended Upgrades
+If behind a Cloudflare Tunnel, the AWS security group needs inbound 22 only. Keep the default
+allow-all outbound rule: the tunnel connects out on 7844 (TCP and UDP), and apt uses 80 and 443.
+
+Inbound 22 should only allow whitelisted IPs, not `0.0.0.0/0`: Envoyer's IP addresses (listed in
+Envoyer's docs), or deploys can't connect, plus your own.
+
+## 10. Unattended Upgrades
 
 Keeps the server patched automatically.
 
@@ -116,29 +139,30 @@ dpkg-reconfigure -plow unattended-upgrades   # Choose <Yes>
 
 ---
 
-## 12. Deploy User
+## 11. Deploy User
 
 Create a dedicated non-root user that **everything** will run as.
 
 ```bash
-adduser --disabled-password --gecos "" {{username}}
-usermod -aG sudo {{username}}
+adduser --disabled-password --gecos "" $USERNAME
+usermod -aG sudo $USERNAME
 ```
 
 > Note: we do **NOT** add the user to the `www-data` group. Nothing in this setup uses `www-data`.
 
 ### SSH Keys
 
-Copy root's authorized keys so the deploy user can SSH in. This is one of the only two steps
-that needs a `chown`: the source file belongs to **root**, so it must be created by root and then
-handed to the deploy user.
+Copy the `ubuntu` user's authorized keys so the deploy user can SSH in. Not root's: on EC2,
+root's key starts with a forced "Please login as the user ubuntu" command, and copying it would
+lock the deploy user out the same way. This is one of the only two steps that needs a `chown`:
+root creates the copy, so it must be handed to the deploy user.
 
 ```bash
-mkdir -p /home/{{username}}/.ssh
-cp ~/.ssh/authorized_keys /home/{{username}}/.ssh/authorized_keys
-chown -R {{username}}:{{username}} /home/{{username}}/.ssh
-chmod 700 /home/{{username}}/.ssh
-chmod 600 /home/{{username}}/.ssh/authorized_keys
+mkdir -p /home/$USERNAME/.ssh
+cp /home/ubuntu/.ssh/authorized_keys /home/$USERNAME/.ssh/authorized_keys
+chown -R $USERNAME:$USERNAME /home/$USERNAME/.ssh
+chmod 700 /home/$USERNAME/.ssh
+chmod 600 /home/$USERNAME/.ssh/authorized_keys
 ```
 
 ### Passwordless Sudo
@@ -146,18 +170,22 @@ chmod 600 /home/{{username}}/.ssh/authorized_keys
 Grant the deploy user passwordless sudo for the services it needs to restart.
 
 ```bash
-echo "{{username}} ALL=(ALL) NOPASSWD: /usr/sbin/service php8.4-fpm *" >> /etc/sudoers.d/{{username}}
-echo "{{username}} ALL=(ALL) NOPASSWD: /usr/sbin/service nginx *" >> /etc/sudoers.d/{{username}}
-echo "{{username}} ALL=(ALL) NOPASSWD: /usr/bin/supervisorctl *" >> /etc/sudoers.d/{{username}}
-chmod 440 /etc/sudoers.d/{{username}}
+echo "$USERNAME ALL=(ALL) NOPASSWD: /usr/sbin/service php8.4-fpm *" >> /etc/sudoers.d/$USERNAME
+echo "$USERNAME ALL=(ALL) NOPASSWD: /usr/sbin/service nginx *" >> /etc/sudoers.d/$USERNAME
+echo "$USERNAME ALL=(ALL) NOPASSWD: /usr/bin/supervisorctl *" >> /etc/sudoers.d/$USERNAME
+chmod 440 /etc/sudoers.d/$USERNAME
+visudo -cf /etc/sudoers.d/$USERNAME
 ```
+
+`visudo` must print `parsed OK`. A broken file in `/etc/sudoers.d` stops `sudo` working for
+everyone, including the `sudo su - root` you log in with.
 
 ---
 
-## 13. Run Web Server as the Deploy User
+## 12. Run Web Server as the Deploy User
 
 This is the key step that keeps everything single-user. Point **both** PHP-FPM and nginx
-at `{{username}}` instead of the default `www-data`.
+at `$USERNAME` instead of the default `www-data`.
 
 ### PHP-FPM pool
 
@@ -168,10 +196,22 @@ nano /etc/php/8.4/fpm/pool.d/www.conf
 Set these lines:
 
 ```ini
-user = {{username}}
-group = {{username}}
-listen.owner = {{username}}
-listen.group = {{username}}
+user = $USERNAME
+group = $USERNAME
+listen.owner = $USERNAME
+listen.group = $USERNAME
+pm.max_children = 10
+```
+
+`pm.max_children` is how many requests PHP handles at once. The default of 5 stalls while the
+post-deploy E2E run (4 at once) is going. 10 keeps the worst case (10 × the 512M `memory_limit`)
+inside a 16 GB box.
+
+Then swap in the real name:
+
+```bash
+sed -i "s/\$USERNAME/$USERNAME/g" /etc/php/8.4/fpm/pool.d/www.conf
+grep -E '^(user|group|listen\.owner|listen\.group|pm\.max_children) =' /etc/php/8.4/fpm/pool.d/www.conf
 ```
 
 ### Nginx
@@ -183,23 +223,30 @@ nano /etc/nginx/nginx.conf
 Set the top line:
 
 ```nginx
-user {{username}};
+user $USERNAME;
+```
+
+Then swap in the real name:
+
+```bash
+sed -i "s/\$USERNAME/$USERNAME/g" /etc/nginx/nginx.conf
+head -n 1 /etc/nginx/nginx.conf
 ```
 
 (The nginx master process stays as root — required to bind ports 80/443 — but its worker
-processes will now run as `{{username}}`.)
+processes will now run as `$USERNAME`.)
 
 ### Re-own nginx's working directories (IMPORTANT)
 
 This is the **second** of the two legitimate `chown`s. `/var/lib/nginx/` (where nginx buffers
 large upstream/FastCGI responses to temp files) is created owned by `www-data` at install time by
 the nginx package — we can't create it as the deploy user. If the worker user changes to
-`{{username}}` but this directory stays `www-data`-owned, large responses fail to buffer with
+`$USERNAME` but this directory stays `www-data`-owned, large responses fail to buffer with
 `open() ".../fastcgi/..." failed (13: Permission denied)` and the browser sees
 `ERR_INCOMPLETE_CHUNKED_ENCODING` — small pages work, heavy pages break. Re-own it:
 
 ```bash
-chown -R {{username}}:{{username}} /var/lib/nginx
+chown -R $USERNAME:$USERNAME /var/lib/nginx
 ```
 
 ### Restart both
@@ -209,24 +256,19 @@ systemctl restart php8.4-fpm
 systemctl restart nginx
 ```
 
-Now web requests, CLI, cron, and queue workers all run as `{{username}}` and create files
-owned by `{{username}}`. No `www-data` anywhere.
+Now web requests, CLI, cron, and queue workers all run as `$USERNAME` and create files
+owned by `$USERNAME`. No `www-data` anywhere.
 
 ---
 
-## 14. Nginx Site Configuration
+## 13. Nginx Site Configuration
 
 ```bash
-nano /etc/nginx/sites-available/{{site_path}}
-```
-
-Paste the following:
-
-```nginx
+envsubst '$USERNAME $SITE_PATH' > /etc/nginx/sites-available/$SITE_PATH <<'EOF'
 server {
     listen 80;
-    server_name {{site_path}};
-    root /home/{{username}}/{{site_path}}/current/public;
+    server_name $SITE_PATH;
+    root /home/$USERNAME/$SITE_PATH/current/public;
 
     add_header X-Frame-Options "SAMEORIGIN";
     add_header X-Content-Type-Options "nosniff";
@@ -254,68 +296,244 @@ server {
         deny all;
     }
 }
+EOF
 ```
 
-Enable the site:
+### If behind a Cloudflare Tunnel
+
+Every request arrives from `cloudflared` on 127.0.0.1, so without this the app sees every
+visitor as 127.0.0.1 and per-IP rate limits (login, password reset, OTP) hit everyone at once.
+Restore the real IP from Cloudflare's header (safe, because only `cloudflared` can reach nginx):
 
 ```bash
-ln -s /etc/nginx/sites-available/{{site_path}} /etc/nginx/sites-enabled/
+sed -i "s|^    server_name |    set_real_ip_from 127.0.0.1;\n    real_ip_header CF-Connecting-IP;\n\n    server_name |" /etc/nginx/sites-available/$SITE_PATH
+```
+
+`cloudflared` connects to `https://localhost:443`, and doesn't check the origin certificate
+(`noTLSVerify`). Make a self-signed certificate, and swap `listen 80;` for a localhost-only
+HTTPS listener:
+
+```bash
+openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+  -subj "/CN=$SITE_PATH" \
+  -keyout /etc/ssl/private/$SITE_PATH.key \
+  -out /etc/ssl/certs/$SITE_PATH.crt
+sed -i "s|^    listen 80;|    listen 127.0.0.1:443 ssl default_server;\n    ssl_certificate     /etc/ssl/certs/$SITE_PATH.crt;\n    ssl_certificate_key /etc/ssl/private/$SITE_PATH.key;|" /etc/nginx/sites-available/$SITE_PATH
+```
+
+### Upload and PHP limits
+
+By default nginx caps request bodies at 1M, and PHP caps each file at 2M (8M per request), but the
+app takes uploads up to 50M.
+These match production:
+
+```bash
+cat > /etc/nginx/conf.d/uploads.conf <<'EOF'
+client_max_body_size 64M;
+EOF
+```
+
+```bash
+cat > /etc/php/8.4/fpm/conf.d/99-app.ini <<'EOF'
+memory_limit = 512M
+post_max_size = 64M
+upload_max_filesize = 64M
+EOF
+systemctl restart php8.4-fpm
+```
+
+### Enable the site
+
+```bash
+ln -s /etc/nginx/sites-available/$SITE_PATH /etc/nginx/sites-enabled/
 rm /etc/nginx/sites-enabled/default
 nginx -t && systemctl restart nginx
 ```
 
-## 15. SSL via Certbot
+## 14. SSL via Certbot
 
 ```bash
 apt install certbot python3-certbot-nginx
-certbot --nginx -d {{site_path}}
+certbot --nginx -d $SITE_PATH
 # Email: you@your-email.com | Y to ToS | N to data sharing
 ```
 
-## 16. Docker
+### If behind a Cloudflare Tunnel
 
-Used for ancillary services (MySQL, Redis, Mailpit, etc.).
+Skip certbot: its HTTP-01 challenge can't get past Cloudflare Access, and §13 already made the
+certificate the tunnel uses. Install `cloudflared` instead, from Cloudflare's apt repo:
+
+```bash
+mkdir -p --mode=0755 /usr/share/keyrings
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
+echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | tee /etc/apt/sources.list.d/cloudflared.list
+apt update && apt install cloudflared
+```
+
+In the tunnel's Routes (Networking → Tunnels → the tunnel → Routes), the site's route must have:
+
+- Service: `https://localhost:443`
+- TLS → No TLS Verify: on (the certificate is self-signed, so without it you get a 502)
+- HTTP Host Header: `$SITE_PATH`
+
+Put the tunnel token (Zero Trust → Networks → Tunnels → the tunnel → Configure) in a file, so it
+doesn't show in `ps`:
+
+```bash
+mkdir -p /etc/cloudflared
+nano /etc/cloudflared/token
+chmod 600 /etc/cloudflared/token
+```
+
+```bash
+cat > /etc/systemd/system/cloudflared.service <<'EOF'
+[Unit]
+Description=Cloudflare Tunnel client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+TimeoutStartSec=15
+Type=notify
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run --token-file /etc/cloudflared/token
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+Enable it, but **don't start it yet**. Starting it puts this box on the tunnel, and there's no
+app here until §23. It's started in §24.
+
+```bash
+systemctl daemon-reload
+systemctl enable cloudflared
+```
+
+## 15. Docker
+
+Used for ancillary services (MySQL, Redis, Mailpit, Typesense).
 
 ```bash
 apt install docker.io docker-compose-v2
 systemctl enable docker
-# Set up required Docker containers from here (MySQL, Redis, Mailpit, etc.)
 ```
+
+Cap container logs before starting any containers. By default they grow until the disk fills:
+
+```bash
+cat > /etc/docker/daemon.json <<'EOF'
+{ "log-driver": "local" }
+EOF
+systemctl restart docker
+```
+
+Publish every container port on `127.0.0.1` only (`-p 127.0.0.1:3306:3306`, not `-p 3306:3306`).
+Docker writes its own iptables rules and ignores UFW, so a bare `-p` is open to anything the
+security group lets through.
+
+These values must match the app's `.env` (§21). The app connects as `root`
+(`DB_USERNAME=root`). Keep the single quotes, so a `$`, `&` or space in a value doesn't break it:
+
+```bash
+DB_DATABASE='laravel'
+DB_PASSWORD='secret'
+TYPESENSE_API_KEY='...'
+```
+
+### MySQL
+
+```bash
+docker run -d --name mysql --restart unless-stopped \
+  -p 127.0.0.1:3306:3306 \
+  -e MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
+  -e MYSQL_DATABASE="$DB_DATABASE" \
+  -v mysql-data:/var/lib/mysql \
+  mysql:8.0
+```
+
+### Redis
+
+```bash
+docker run -d --name redis --restart unless-stopped \
+  -p 127.0.0.1:6379:6379 \
+  redis
+```
+
+### Typesense
+
+```bash
+docker run -d --name typesense --restart unless-stopped \
+  -p 127.0.0.1:8108:8108 \
+  -v /home/$USERNAME/typesense:/data \
+  typesense/typesense:26.0 \
+  --data-dir /data --api-key="$TYPESENSE_API_KEY" --enable-cors
+```
+
+### Mailpit
+
+The UI login lives in a `user:password` file. Create it **before** starting the container: if
+it's missing, Docker creates a directory in its place and Mailpit won't start.
+
+```bash
+mkdir -p /home/$USERNAME/mailpit-auth
+echo 'admin:dev' > /home/$USERNAME/mailpit-auth/ui-auth
+```
+
+```bash
+docker run -d --name mailpit --restart unless-stopped \
+  -p 127.0.0.1:8025:8025 \
+  -p 127.0.0.1:1025:1025 \
+  -e MP_DATABASE=/data/mailpit.db \
+  -e MP_UI_AUTH_FILE=/auth/ui-auth \
+  -v /home/$USERNAME/mailpit:/data \
+  -v /home/$USERNAME/mailpit-auth/ui-auth:/auth/ui-auth:ro \
+  axllent/mailpit
+```
+
+### Check
+
+```bash
+docker ps
+ss -tlnp | grep docker-proxy
+```
+
+Every `docker-proxy` line should show `127.0.0.1`, never `0.0.0.0` or `[::]`.
 
 ---
 
-## 17. Supervisor Programs
+## 16. Supervisor Programs
 
 ### Horizon
 
 ```bash
-nano /etc/supervisor/conf.d/horizon.conf
-```
-
-```ini
+envsubst '$USERNAME $SITE_PATH' > /etc/supervisor/conf.d/horizon.conf <<'EOF'
 [program:horizon]
-directory=/home/{{username}}/{{site_path}}/current/
+directory=/home/$USERNAME/$SITE_PATH/current/
 command=php8.4 artisan horizon
 process_name=%(program_name)s_%(process_num)02d
 autostart=true
 autorestart=true
-user={{username}}
+user=$USERNAME
 numprocs=1
 startsecs=1
 redirect_stderr=true
-stdout_logfile=/home/{{username}}/logs/horizon.log
+stdout_logfile=/home/$USERNAME/logs/horizon.log
 stdout_logfile_maxbytes=5MB
 stdout_logfile_backups=3
-stopwaitsecs=5
+stopwaitsecs=10
 stopsignal=SIGTERM
 stopasgroup=true
 killasgroup=true
+EOF
 ```
 
-> The `stdout_logfile` directory (`/home/{{username}}/logs`) is created as the deploy user in
-> Part 2 (§20). Load the programs there, after the log directory exists.
+> The `stdout_logfile` directory (`/home/$USERNAME/logs`) is created as the deploy user in
+> Part 2 (§18). Load the programs there, after the log directory exists.
 
-## 18. Root Crontab
+## 17. Root Crontab
 
 ```bash
 crontab -e   # Choose nano (option 1) if prompted
@@ -325,71 +543,58 @@ crontab -e   # Choose nano (option 1) if prompted
 # Update Composer — daily at 06:00 AEST (20:00 UTC)
 0 20 * * * /usr/local/bin/composer self-update >> /dev/null 2>&1
 
-# Remove unused packages — weekly on Sunday at 3am
-0 3 * * 0 apt-get autoremove -y && apt-get autoclean -y >> /dev/null 2>&1
+# Remove unused packages — weekly, Sunday 00:00 AEST (Saturday 14:00 UTC)
+0 14 * * 6 { apt-get autoremove -y && apt-get autoclean -y; } >> /dev/null 2>&1
 ```
 
-The deploy user's own crontab (the Laravel scheduler) is set up in Part 2 (§24).
+The deploy user's own crontab (the Laravel scheduler) is set up in Part 2 (§22).
 
 ---
 
-# Part 2 — App Home Setup (as `{{username}}`)
+# Part 2 — App Home Setup (as `$USERNAME`)
 
 Everything below lives in the deploy user's home directory. Switch to the deploy user now — you're
 still root from Part 1, so no password is needed:
 
 ```bash
-su - {{username}}
+su - $USERNAME
 ```
 
-From here on, files are **created directly by `{{username}}`** and are therefore owned by
-`{{username}}` automatically. **No `chown` is required in this part.** Stay in this shell for all of
+Set the [variables](#variables) again: `su -` dropped them.
+
+From here on, files are **created directly by `$USERNAME`** and are therefore owned by
+`$USERNAME` automatically. **No `chown` is required in this part.** Stay in this shell for all of
 Part 2.
 
-## 19. pnpm (per-user)
-
-Install pnpm with the standalone installer. It drops into the deploy user's home
-(`~/.local/share/pnpm`) and wires up `PNPM_HOME`/`PATH` in the shell rc file.
+## 18. Log Directory
 
 ```bash
-curl -fsSL https://get.pnpm.io/install.sh | sh -
-source ~/.bashrc
-pnpm --version
+mkdir -p /home/$USERNAME/logs
 ```
 
-> **Envoyer / non-interactive shells:** the installer adds `PNPM_HOME` to `~/.bashrc`, which is only
-> sourced by interactive shells. If Envoyer's deploy hooks can't find `pnpm`, either call it by full
-> path (`$HOME/.local/share/pnpm/pnpm`) in the hook, or add the same `export PNPM_HOME=...` /
-> `export PATH="$PNPM_HOME:$PATH"` lines to `~/.profile` so login shells pick it up too.
-
-## 20. Log Directory
+Now that the directory exists, load the Horizon program defined in §16. `supervisorctl` needs
+root; §11's sudoers entry allows it without a password:
 
 ```bash
-mkdir -p /home/{{username}}/logs
+sudo supervisorctl reread
+sudo supervisorctl update
+sudo supervisorctl status
+# Will show BACKOFF or FATAL — expected because the project code isn't deployed yet
 ```
 
-Now that the directory exists, load the Horizon program defined in §17:
+## 19. Site Directory
 
 ```bash
-supervisorctl reread
-supervisorctl update
-supervisorctl status
-# Will show BACKOFF (failed) — expected because the project code isn't deployed yet
+mkdir -p /home/$USERNAME/$SITE_PATH
 ```
 
-## 21. Site Directory
-
-```bash
-mkdir -p /home/{{username}}/{{site_path}}
-```
-
-## 22. Composer Auth (Private Packages)
+## 20. Composer Auth (Private Packages)
 
 Required for Nova, Inertia UI, and Scramble.
 
 ```bash
-mkdir -p /home/{{username}}/.config/composer
-nano /home/{{username}}/.config/composer/auth.json
+mkdir -p /home/$USERNAME/.config/composer
+nano /home/$USERNAME/.config/composer/auth.json
 ```
 
 ```json
@@ -397,30 +602,27 @@ nano /home/{{username}}/.config/composer/auth.json
     "http-basic": {
         "nova.laravel.com": {
             "username": "it@trilogycare.com.au",
-            "password": "pNoHW5Ar2lkd...."
+            "password": "<from the password manager>"
         },
         "satis.inertiaui.com": {
             "username": "it@trilogycare.com.au",
-            "password": "A6nz2sXQUDQx...."
+            "password": "<from the password manager>"
         },
         "satis.dedoc.co": {
             "username": "it@trilogycare.com.au",
-            "password": "5C3F41B0-8E7...."
+            "password": "<from the password manager>"
         }
     }
 }
 ```
 
-## 23. Environment File
+## 21. Environment File
 
-```bash
-nano /home/{{username}}/{{site_path}}/.env
-# Enter the application's environment variables here
-```
+Envoyer manages `.env`, so don't write it by hand. Once the server is in Envoyer (§23), tick it
+in the project's Environment and save, and Envoyer writes `/home/$USERNAME/$SITE_PATH/.env`. A
+file edited on the server gets overwritten the next time anyone saves the environment.
 
-## 24. Deploy User Crontab
-
-You're already the deploy user, so `crontab -e` edits *this* user's crontab:
+## 22. Deploy User Crontab
 
 ```bash
 crontab -e   # Choose nano (option 1) if prompted
@@ -428,97 +630,147 @@ crontab -e   # Choose nano (option 1) if prompted
 
 ```cron
 # Laravel Scheduler — every minute
-* * * * * php8.4 /home/{{username}}/{{site_path}}/current/artisan schedule:run >> /dev/null 2>&1
+* * * * * php8.4 /home/$USERNAME/$SITE_PATH/current/artisan schedule:run >> /dev/null 2>&1
+```
+
+Then swap in the real values:
+
+```bash
+crontab -l | sed "s/\$USERNAME/$USERNAME/g; s/\$SITE_PATH/$SITE_PATH/g" | crontab -
+crontab -l
 ```
 
 ---
 
 # Part 3 — First Deploy
 
-## 25. First Deploy (via Envoyer)
+## 23. First Deploy (via Envoyer)
 
-> The server is now ready. Connect it to Envoyer (using the `{{username}}` SSH credentials) and
-> trigger a deploy. The deploy **will fail** — that's expected. The goal is to get the project files
-> onto the server.
->
-> Envoyer creates a `releases/` directory under `{{site_path}}` containing a timestamped folder
-> (e.g. `20260101000000`) with the project code. Use that timestamp as `{{release}}` below.
+Run these as the deploy user. If you've reconnected as root, set the [variables](#variables)
+first, then `su - $USERNAME`, then set them again. With `USERNAME` empty, `su -` keeps you as
+root, and anything artisan writes would then be owned by root.
 
-Run the post-deploy steps as the deploy user (`su - {{username}}` if you've reconnected as root):
+1. In Envoyer, add the server to the project: user `$USERNAME`, project path
+   `/home/$USERNAME/$SITE_PATH`. Envoyer shows a public key. Add it **before deploying**, or
+   Envoyer can't connect:
+
+   ```bash
+   nano /home/$USERNAME/.ssh/authorized_keys
+   ```
+
+2. In the project's Environment, tick the new server and save (§21). A new project needs an
+   `APP_KEY` in that environment first. Generate one and paste it in:
+
+   ```bash
+   php -r 'echo "base64:".base64_encode(random_bytes(32)).PHP_EOL;'
+   ```
+
+3. Trigger a deploy. Envoyer creates `releases/` under `$SITE_PATH`, with a timestamped folder
+   per release (e.g. `20260101000000`), and points `current` at the newest.
 
 ### Post-Deploy Steps
 
+Pick up the newest release:
+
 ```bash
-cd /home/{{username}}/{{site_path}}/releases/{{release}}
-php artisan key:generate
+export RELEASE=$(ls -1 /home/$USERNAME/$SITE_PATH/releases | tail -n 1)
+echo $RELEASE
 ```
 
 ### Fix Permissions
 
-Because Envoyer deploys over SSH **as `{{username}}`**, every release file is already owned by the
+Because Envoyer deploys over SSH **as `$USERNAME`**, every release file is already owned by the
 deploy user — **no `chown` needed**. Only the writable-directory permission bits need setting:
 
 ```bash
-chmod 755 /home/{{username}}
-chmod -R 775 /home/{{username}}/{{site_path}}/releases/{{release}}/storage
-chmod -R 775 /home/{{username}}/{{site_path}}/releases/{{release}}/bootstrap/cache
+chmod 755 /home/$USERNAME
+chmod -R 775 /home/$USERNAME/$SITE_PATH/releases/$RELEASE/storage
+chmod -R 775 /home/$USERNAME/$SITE_PATH/releases/$RELEASE/bootstrap/cache
 ```
 
 ### Restart Workers
 
 ```bash
-supervisorctl restart all
+sudo supervisorctl restart all
+```
+
+### Seed the Database and Search Index (new database only)
+
+Envoyer installs with `composer install --no-dev`, but the seeders use factories, which need
+Faker (a dev package). Install dev packages into this release just for the seed, then **deploy
+again in Envoyer** straight after, to go back to `--no-dev`. Left in place, dev packages such as
+Laravel Boost switch themselves on when `APP_DEBUG=true`.
+
+```bash
+cd /home/$USERNAME/$SITE_PATH/current
+composer install --no-interaction
+php artisan migrate --seed --force
+php artisan scout:reindex
+```
+
+`scout:reindex` is tc-portal's command for importing every searchable model. It queues the work,
+so Horizon has to be running (above). Other apps: run `php artisan scout:import` for each model.
+
+## 24. Start the Tunnel (if behind a Cloudflare Tunnel)
+
+As root. If this box replaces an old one, stop the old box's connector first, so Cloudflare doesn't
+split requests between the two. On the old box:
+
+```bash
+systemctl disable --now cloudflared
+```
+
+Then on this box:
+
+```bash
+systemctl start cloudflared
+systemctl status cloudflared
 ```
 
 ---
 
 ## Appendix A: Verify the single-user setup
 
-After deploying, confirm nothing is running as `www-data`:
+After deploying, confirm nothing is running as `www-data`. Run as root, with the
+[variables](#variables) set:
 
 ```bash
-# FPM + nginx workers should all show {{username}} (nginx master stays root — normal)
+# FPM + nginx workers should all show $USERNAME (nginx master stays root — normal)
 ps aux | grep php-fpm
 ps aux | grep nginx
 ps aux | grep horizon
 
-# New log files should be owned by {{username}}
-ls -al /home/{{username}}/{{site_path}}/current/storage/logs/
+# New log files should be owned by $USERNAME
+ls -al /home/$USERNAME/$SITE_PATH/current/storage/logs/
 
-# nginx working dirs should be owned by {{username}} (not www-data)
+# nginx working dirs should be owned by $USERNAME (not www-data)
 ls -ld /var/lib/nginx /var/lib/nginx/fastcgi
 ```
 
 Load a page / trigger an action that writes a log, then re-check the logs directory —
-the new file should be `{{username}}:{{username}}` and there should be no permission errors.
+the new file should be `$USERNAME:$USERNAME` and there should be no permission errors.
 Also load a **heavy page** (e.g. a dashboard or list view that returns a large response) to
 confirm nginx can buffer it — if you get `ERR_INCOMPLETE_CHUNKED_ENCODING`, `/var/lib/nginx`
-still needs `chown -R {{username}}:{{username}}`.
+still needs `chown -R $USERNAME:$USERNAME`.
 
 ---
 
 ## Appendix B: Mailpit Web UI (Optional)
 
-To expose Mailpit's web interface on a subdomain (e.g. `mail.dev.trilogycare.com.au`):
+To expose Mailpit's web interface on `$MAIL_HOST`. Run as root, with the [variables](#variables)
+set: with `MAIL_HOST` empty, the config gets `server_name ;` and `nginx -t` fails.
 
 ### DNS
 
-Add an A record pointing to the same EC2 IP:
-
-```
-mail.dev.trilogycare.com.au   A   <ec2-ip>
-```
+Add an A record for `$MAIL_HOST` pointing to the same EC2 IP.
 
 ### Nginx Reverse Proxy
 
 ```bash
-nano /etc/nginx/sites-available/mailpit
-```
-
-```nginx
+envsubst '$MAIL_HOST' > /etc/nginx/sites-available/mailpit <<'EOF'
 server {
     listen 80;
-    server_name mail.{{site_path}};
+    server_name $MAIL_HOST;
 
     location / {
         proxy_pass http://localhost:8025;
@@ -529,7 +781,22 @@ server {
         proxy_set_header Connection "upgrade";
     }
 }
+EOF
 ```
+
+### If behind a Cloudflare Tunnel
+
+Skip the A record and the certbot step below. Add `$MAIL_HOST` to the tunnel as a public
+hostname instead, which creates the DNS record. Give the route the same settings as §14
+(service `https://localhost:443`, No TLS Verify on), with HTTP Host Header `$MAIL_HOST`. Then put `$MAIL_HOST` behind Cloudflare Access (Zero Trust → Access →
+Applications, with the "Allow TrilogyCare Staff" policy). Access is set per hostname, and Mailpit
+holds every password reset and login code the app sends. Then reuse §13's self-signed certificate and localhost-only listener:
+
+```bash
+sed -i "s|^    listen 80;|    listen 127.0.0.1:443 ssl;\n    ssl_certificate     /etc/ssl/certs/$SITE_PATH.crt;\n    ssl_certificate_key /etc/ssl/private/$SITE_PATH.key;|" /etc/nginx/sites-available/mailpit
+```
+
+### Enable it
 
 ```bash
 ln -s /etc/nginx/sites-available/mailpit /etc/nginx/sites-enabled/
@@ -539,5 +806,30 @@ nginx -t && systemctl reload nginx
 ### SSL
 
 ```bash
-certbot --nginx -d mail.{{site_path}}
+certbot --nginx -d $MAIL_HOST
 ```
+
+---
+
+## Appendix C: If Installing pnpm
+
+Only for apps that build with pnpm. tc-portal uses npm, which comes with Node (§6).
+
+As root, install the library the pnpm standalone binary needs:
+
+```bash
+apt install -y libatomic1
+```
+
+As the deploy user, install pnpm with the standalone installer. It drops into the deploy user's
+home (`~/.local/share/pnpm`) and wires up `PNPM_HOME`/`PATH` in the shell rc file.
+
+```bash
+curl -fsSL https://get.pnpm.io/install.sh | sh -
+source ~/.bashrc
+pnpm --version
+```
+
+> **Envoyer / non-interactive shells:** the installer adds `PNPM_HOME` to `~/.bashrc`, which is only
+> sourced by interactive shells. If Envoyer's deploy hooks can't find `pnpm`, call it by full path
+> (`$HOME/.local/share/pnpm/pnpm`) in the hook.
