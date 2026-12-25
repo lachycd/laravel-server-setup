@@ -353,6 +353,10 @@ nginx -t && systemctl restart nginx
 
 ## 14. SSL via Certbot
 
+> **Behind a Cloudflare Tunnel? Skip this block** and go to
+> [If behind a Cloudflare Tunnel](#if-behind-a-cloudflare-tunnel-1) below. Certbot fails there:
+> its challenge can't get past Cloudflare Access.
+
 ```bash
 apt install certbot python3-certbot-nginx
 certbot --nginx -d $SITE_PATH
