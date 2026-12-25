@@ -196,7 +196,7 @@ at `$USERNAME` instead of the default `www-data`.
 nano /etc/php/8.4/fpm/pool.d/www.conf
 ```
 
-Set these lines:
+Set these lines appropriately (swap `$USERNAME` for the value you set it to):
 
 ```ini
 user = $USERNAME
@@ -210,10 +210,9 @@ pm.max_children = 10
 post-deploy E2E run (4 at once) is going. 10 keeps the worst case (10 × the 512M `memory_limit`)
 inside a 16 GB box.
 
-Then swap in the real name:
+Check them:
 
 ```bash
-sed -i "s/\$USERNAME/$USERNAME/g" /etc/php/8.4/fpm/pool.d/www.conf
 grep -E '^(user|group|listen\.owner|listen\.group|pm\.max_children) =' /etc/php/8.4/fpm/pool.d/www.conf
 ```
 
@@ -223,16 +222,15 @@ grep -E '^(user|group|listen\.owner|listen\.group|pm\.max_children) =' /etc/php/
 nano /etc/nginx/nginx.conf
 ```
 
-Set the top line:
+Set the top line appropriately (swap `$USERNAME` for the value you set it to):
 
 ```nginx
 user $USERNAME;
 ```
 
-Then swap in the real name:
+Check it:
 
 ```bash
-sed -i "s/\$USERNAME/$USERNAME/g" /etc/nginx/nginx.conf
 head -n 1 /etc/nginx/nginx.conf
 ```
 
